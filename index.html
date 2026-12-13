@@ -702,6 +702,45 @@ const WakeLockManager = (function(){
 })();
 
 /* =========================================================
+   AUDIO KEEP-ALIVE (iOS Safari)
+   iOS suspends/"interrupts" a Web Audio context when the screen locks, the
+   app goes to the background, a call/notification comes in, etc., and never
+   restarts it by itself — so the metronome/loop just goes silent.
+   - audioSession 'playback' (Safari 16.4+) makes page audio behave like media
+     playback: it ignores the silent switch and can keep going in background.
+   - Each context registers a "should be running" predicate; we resume it on
+     statechange, when the page comes back, and on the next touch.
+   ========================================================= */
+const AudioKeepAlive = (function(){
+  const entries = [];
+  try{ if(navigator.audioSession) navigator.audioSession.type = 'playback'; }catch(e){}
+
+  function resumeIfNeeded(ctx, wanted){
+    if(ctx.state !== 'running' && ctx.state !== 'closed' && wanted()){
+      ctx.resume().catch(()=>{});
+    }
+  }
+  function register(ctx, wanted){
+    if(entries.some(e=>e.ctx === ctx)) return;
+    entries.push({ctx, wanted});
+    ctx.addEventListener('statechange', ()=> resumeIfNeeded(ctx, wanted));
+  }
+  function resumeAll(){ entries.forEach(e=> resumeIfNeeded(e.ctx, e.wanted)); }
+
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState === 'visible') resumeAll();
+  });
+  window.addEventListener('pageshow', resumeAll);
+  window.addEventListener('focus', resumeAll);
+  // resume() is only honoured inside a user gesture on iOS: any touch retries
+  ['touchend','pointerdown','click'].forEach(t=> document.addEventListener(t, resumeAll, true));
+  // periodic safety net (e.g. an interruption that ends while the page is visible)
+  setInterval(resumeAll, 2000);
+
+  return { register, resumeAll };
+})();
+
+/* =========================================================
    TAB LIFECYCLE — lets each feature register a "stop" handler
    that runs automatically when the user switches away from
    its tab (metronome keeps clicking, mic stays open, etc.
@@ -955,6 +994,14 @@ async function getRawMicStream(){
   }
 
   function scheduler(){
+    if(audioCtx.state !== 'running'){
+      // Interrupted/suspended: the audio clock is frozen. Keep trying to resume
+      // and re-anchor the next click so we don't burst through a backlog.
+      audioCtx.resume().catch(()=>{});
+      nextNoteTime = Math.max(nextNoteTime, audioCtx.currentTime + 0.05);
+    } else if(nextNoteTime < audioCtx.currentTime - 0.25){
+      nextNoteTime = audioCtx.currentTime + 0.05; // fell far behind (throttled timers)
+    }
     while(nextNoteTime < audioCtx.currentTime + scheduleAheadTime){
       const ticksPerBar = beatsPerBar * subdivision;
       const beatIndex = Math.floor(currentSubBeat / subdivision) % beatsPerBar;
@@ -986,7 +1033,8 @@ async function getRawMicStream(){
   function start(){
     if(isPlaying) return;
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if(audioCtx.state === 'suspended') audioCtx.resume();
+    AudioKeepAlive.register(audioCtx, ()=> isPlaying);
+    if(audioCtx.state !== 'running') audioCtx.resume();
     ensureAudioGraph();
     isPlaying = true;
     currentSubBeat = 0;
@@ -1467,7 +1515,8 @@ async function getRawMicStream(){
 
   async function startRecording(){
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if(audioCtx.state === 'suspended') await audioCtx.resume();
+    AudioKeepAlive.register(audioCtx, ()=> !!loopSource || recording);
+    if(audioCtx.state !== 'running') await audioCtx.resume();
 
     if(!audioCtx.createScriptProcessor){
       loopStatus.textContent = "Your browser doesn't support live audio recording.";
@@ -2093,7 +2142,8 @@ async function getRawMicStream(){
     // the file picker's 'change' event (async, not always recognized as a
     // "fresh" user gesture).
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if(audioCtx.state === 'suspended') await audioCtx.resume();
+    AudioKeepAlive.register(audioCtx, ()=> !!loopSource || recording);
+    if(audioCtx.state !== 'running') await audioCtx.resume();
     fileInput.click();
   });
 
