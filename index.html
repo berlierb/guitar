@@ -74,13 +74,13 @@
     position:absolute;
     top:14px;
     left:14px;
-    width:34px;
-    height:34px;
+    width:52px;
+    height:52px;
     border:none;
-    border-radius:8px;
+    border-radius:12px;
     background:var(--panel2);
     color:var(--muted);
-    font-size:1.05rem;
+    font-size:1.7rem;
     line-height:1;
     cursor:pointer;
     display:flex;
@@ -256,16 +256,20 @@
 
   .beats{
     display:flex;
-    gap:8px;
+    flex-wrap:wrap;
+    gap:10px 18px;
     justify-content:center;
+    align-items:center;
     margin:20px 0;
   }
+  .beat-group{display:flex;align-items:center;gap:6px;}
   .beat-dot{
     width:20px;height:20px;
     border-radius:50%;
     background:#2a2f3d;
     transition:.08s;
   }
+  .beat-dot.sub{width:11px;height:11px;}
   .beat-dot.on{background:var(--accent2);transform:scale(1.25);}
   .beat-dot.accent-on{background:var(--accent);transform:scale(1.35);}
 
@@ -445,7 +449,7 @@
     .tabs{margin-bottom:12px;}
     .tab-btn{padding:9px;font-size:.92rem;}
     .card{padding:16px;}
-    .float-icon-btn{top:10px;left:10px;width:28px;height:28px;font-size:.9rem;}
+    .float-icon-btn{top:10px;left:10px;width:42px;height:42px;font-size:1.35rem;}
 
     .mic-btn{margin:14px auto 0;padding:11px 22px;font-size:.95rem;}
     .tuner-status{margin-bottom:10px;font-size:.78rem;}
@@ -463,8 +467,10 @@
     .field label{margin-bottom:4px;}
     select{padding:8px;font-size:.88rem;}
 
-    .beats{margin:10px 0;gap:6px;}
+    .beats{margin:10px 0;gap:6px 12px;}
     .beat-dot{width:16px;height:16px;}
+    .beat-dot.sub{width:10px;height:10px;}
+    .beat-group{gap:5px;}
 
     .main-controls{margin-top:4px;gap:8px;}
     .play-btn,.tap-btn{padding:12px;font-size:.98rem;}
@@ -515,7 +521,7 @@
   <!-- METRONOME PANEL -->
   <div class="card panel active" id="panel-metronome">
     <button class="float-icon-btn" id="floatBtn" title="Pop out as a floating window (Chrome/Edge desktop)">🗗</button>
-    <div class="tuner-status" id="floatStatus" style="position:absolute;top:54px;left:14px;max-width:170px;text-align:left;margin:0;font-size:.68rem;line-height:1.3;">&nbsp;</div>
+    <div class="tuner-status" id="floatStatus" style="position:absolute;top:74px;left:14px;max-width:170px;text-align:left;margin:0;font-size:.68rem;line-height:1.3;">&nbsp;</div>
 
     <div class="bpm-display">
       <div class="bpm-value" id="bpmValue">100</div>
@@ -886,25 +892,48 @@ async function getRawMicStream(){
   });
   subdivisionSel.addEventListener('change', e=>{
     subdivision = parseInt(e.target.value,10);
+    buildBeatsRow();
+    if(isPlaying){
+      // restart the count at the next bar line so the dots and sound stay in sync
+      currentSubBeat = 0;
+    }
   });
 
-  function buildBeatsRow(){
-    beatsRow.innerHTML='';
-    const totalDots = beatsPerBar;
-    for(let i=0;i<totalDots;i++){
-      const d = document.createElement('div');
-      d.className='beat-dot';
-      d.dataset.beat = i;
-      beatsRow.appendChild(d);
+  // One dot per tick: each beat is a group made of a big dot (the beat) and
+  // small dots (its subdivisions). The same rows are mirrored in the floating
+  // window when it's open.
+  let pipBeatsRow = null;
+  function fillBeatsRow(row){
+    row.innerHTML='';
+    for(let b=0;b<beatsPerBar;b++){
+      const g = document.createElement('div');
+      g.className='beat-group';
+      for(let k=0;k<subdivision;k++){
+        const d = document.createElement('div');
+        d.className = 'beat-dot' + (k === 0 ? '' : ' sub');
+        g.appendChild(d);
+      }
+      row.appendChild(g);
     }
+  }
+  function beatRows(){
+    return pipBeatsRow && pipWindow && !pipWindow.closed ? [beatsRow, pipBeatsRow] : [beatsRow];
+  }
+  function buildBeatsRow(){
+    beatRows().forEach(fillBeatsRow);
   }
   buildBeatsRow();
 
-  function highlightBeat(beatIndex, isAccent){
-    const dots = beatsRow.querySelectorAll('.beat-dot');
-    dots.forEach(d=>d.classList.remove('on','accent-on'));
-    const d = dots[beatIndex % dots.length];
-    if(d) d.classList.add(isAccent ? 'accent-on' : 'on');
+  function clearBeats(){
+    beatRows().forEach(r=> r.querySelectorAll('.beat-dot').forEach(d=>d.classList.remove('on','accent-on')));
+  }
+  function highlightTick(tickIndex, isAccent){
+    beatRows().forEach(r=>{
+      const dots = r.querySelectorAll('.beat-dot');
+      dots.forEach(d=>d.classList.remove('on','accent-on'));
+      const d = dots[tickIndex % dots.length];
+      if(d) d.classList.add(isAccent ? 'accent-on' : 'on');
+    });
   }
 
   function ensureAudioGraph(){
@@ -935,15 +964,15 @@ async function getRawMicStream(){
     }
   }
 
-  function playClickTone(time, isAccent){
+  function playClickTone(time, level){
     // "Sharp click" — a short square-wave burst around 2-3kHz, where the
     // ear is most sensitive (equal-loudness curves), so it reads as louder
     // than a 1kHz tone at the same amplitude on tiny phone speakers.
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
-    osc.frequency.value = isAccent ? 2400 : 1800;
+    osc.frequency.value = [1300, 1800, 2400][level];
     osc.type = 'square';
-    const peak = isAccent ? 1.0 : 0.7;
+    const peak = [0.3, 0.7, 1.0][level];
     gain.gain.setValueAtTime(peak, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.07);
     osc.connect(gain);
@@ -952,16 +981,16 @@ async function getRawMicStream(){
     osc.stop(time + 0.08);
   }
 
-  function playWood(time, isAccent){
+  function playWood(time, level){
     // "Wood" — filtered noise burst, like a woodblock/clave knock.
     const noise = audioCtx.createBufferSource();
     noise.buffer = noiseBuffer;
     const bandpass = audioCtx.createBiquadFilter();
     bandpass.type = 'bandpass';
-    bandpass.frequency.value = isAccent ? 1700 : 1100;
+    bandpass.frequency.value = [800, 1100, 1700][level];
     bandpass.Q.value = 6;
     const gain = audioCtx.createGain();
-    const peak = isAccent ? 1.0 : 0.7;
+    const peak = [0.3, 0.7, 1.0][level];
     gain.gain.setValueAtTime(peak, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
     noise.connect(bandpass);
@@ -971,13 +1000,13 @@ async function getRawMicStream(){
     noise.stop(time + 0.06);
   }
 
-  function playBeep(time, isAccent){
+  function playBeep(time, level){
     // "Electronic beep" — softer sine beep, longer than the click.
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
-    osc.frequency.value = isAccent ? 1400 : 950;
+    osc.frequency.value = [700, 950, 1400][level];
     osc.type = 'sine';
-    const peak = isAccent ? 1.0 : 0.65;
+    const peak = [0.3, 0.65, 1.0][level];
     gain.gain.setValueAtTime(0.0001, time);
     gain.gain.exponentialRampToValueAtTime(peak, time + 0.005);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
@@ -987,10 +1016,12 @@ async function getRawMicStream(){
     osc.stop(time + 0.13);
   }
 
-  function playClick(time, isAccent){
-    if(soundType === 'wood') playWood(time, isAccent);
-    else if(soundType === 'beep') playBeep(time, isAccent);
-    else playClickTone(time, isAccent);
+  // level: 2 = first beat of the bar, 1 = other beats, 0 = subdivision ticks
+  // (quieter and lower-pitched so the beat stays easy to follow)
+  function playClick(time, level){
+    if(soundType === 'wood') playWood(time, level);
+    else if(soundType === 'beep') playBeep(time, level);
+    else playClickTone(time, level);
   }
 
   function scheduler(){
@@ -1004,22 +1035,16 @@ async function getRawMicStream(){
     }
     while(nextNoteTime < audioCtx.currentTime + scheduleAheadTime){
       const ticksPerBar = beatsPerBar * subdivision;
-      const beatIndex = Math.floor(currentSubBeat / subdivision) % beatsPerBar;
       const isDownbeat = (currentSubBeat % subdivision === 0);
       const isAccent = isDownbeat && (Math.floor(currentSubBeat / subdivision) % beatsPerBar === 0);
 
-      if(isDownbeat){
-        playClick(nextNoteTime, isAccent);
-      } else {
-        playClick(nextNoteTime, false); // subdivision tick, softer handled via gain diff below
-      }
+      playClick(nextNoteTime, isAccent ? 2 : (isDownbeat ? 1 : 0));
 
-      const capturedBeat = beatIndex;
+      const capturedTick = currentSubBeat;
       const capturedAccent = isAccent;
-      const capturedIsDownbeat = isDownbeat;
       const delay = (nextNoteTime - audioCtx.currentTime) * 1000;
       setTimeout(()=>{
-        if(capturedIsDownbeat) highlightBeat(capturedBeat, capturedAccent);
+        if(isPlaying) highlightTick(capturedTick, capturedAccent);
       }, Math.max(0, delay));
 
       const secondsPerBeat = 60.0 / bpm;
@@ -1051,7 +1076,7 @@ async function getRawMicStream(){
     playBtn.textContent = '▶ Start';
     playBtn.classList.remove('playing');
     clearTimeout(schedulerTimer);
-    beatsRow.querySelectorAll('.beat-dot').forEach(d=>d.classList.remove('on','accent-on'));
+    clearBeats();
     WakeLockManager.deactivate('metronome');
     metroWakeNote.textContent = '';
     updatePipPlayState();
@@ -1111,7 +1136,7 @@ async function getRawMicStream(){
       pipWindow.focus();
       return;
     }
-    const pip = await documentPictureInPicture.requestWindow({ width: 240, height: 230 });
+    const pip = await documentPictureInPicture.requestWindow({ width: 260, height: 300 });
     pipWindow = pip;
 
     // Reuse the page's own stylesheet so the mini UI matches (colors,
@@ -1143,9 +1168,12 @@ async function getRawMicStream(){
         <button class="step-btn" id="pipPlus1">+1</button>
         <button class="step-btn" id="pipPlus10">+10</button>
       </div>
+      <div class="beats" id="pipBeatsRow" style="margin:12px 0 0;"></div>
       <button class="play-btn" id="pipPlayBtn" style="width:100%;margin-top:12px;">${isPlaying ? '■ Stop' : '▶ Start'}</button>
     `;
     pip.document.body.appendChild(container);
+    pipBeatsRow = pip.document.getElementById('pipBeatsRow');
+    fillBeatsRow(pipBeatsRow);
     if(isPlaying) pip.document.getElementById('pipPlayBtn').classList.add('playing');
 
     pip.document.getElementById('pipMinus10').addEventListener('click', ()=> setBpm(bpm-10));
@@ -1162,6 +1190,7 @@ async function getRawMicStream(){
 
     pip.addEventListener('pagehide', ()=>{
       pipWindow = null;
+      pipBeatsRow = null;
       floatBtn.classList.remove('active');
       floatBtn.title = 'Pop out as a floating window (Chrome/Edge desktop)';
     });
