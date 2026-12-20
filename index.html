@@ -714,12 +714,17 @@ const WakeLockManager = (function(){
    restarts it by itself — so the metronome/loop just goes silent.
    - audioSession 'playback' (Safari 16.4+) makes page audio behave like media
      playback: it ignores the silent switch and can keep going in background.
+     BUT in that mode iOS blocks microphone capture, so it is only set while
+     playing (metronome / loop) and switched to 'play-and-record' for the mic.
    - Each context registers a "should be running" predicate; we resume it on
      statechange, when the page comes back, and on the next touch.
    ========================================================= */
 const AudioKeepAlive = (function(){
   const entries = [];
-  try{ if(navigator.audioSession) navigator.audioSession.type = 'playback'; }catch(e){}
+  // mode: 'playback' | 'play-and-record' | 'auto'
+  function setMode(mode){
+    try{ if(navigator.audioSession) navigator.audioSession.type = mode; }catch(e){}
+  }
 
   function resumeIfNeeded(ctx, wanted){
     if(ctx.state !== 'running' && ctx.state !== 'closed' && wanted()){
@@ -743,7 +748,7 @@ const AudioKeepAlive = (function(){
   // periodic safety net (e.g. an interruption that ends while the page is visible)
   setInterval(resumeAll, 2000);
 
-  return { register, resumeAll };
+  return { register, resumeAll, setMode };
 })();
 
 /* =========================================================
@@ -779,6 +784,7 @@ const TabLifecycle = (function(){
 // truly can't satisfy the exact constraints, we retry with the plain
 // "soft hint" version so recording isn't blocked entirely.
 async function getRawMicStream(){
+  AudioKeepAlive.setMode('play-and-record');
   const strict = {
     audio: {
       echoCancellation: {exact:false},
@@ -1059,6 +1065,7 @@ async function getRawMicStream(){
     if(isPlaying) return;
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     AudioKeepAlive.register(audioCtx, ()=> isPlaying);
+    AudioKeepAlive.setMode('playback');
     if(audioCtx.state !== 'running') audioCtx.resume();
     ensureAudioGraph();
     isPlaying = true;
@@ -1398,6 +1405,7 @@ async function getRawMicStream(){
     if(rafId) cancelAnimationFrame(rafId);
     if(mediaStream) mediaStream.getTracks().forEach(t=>t.stop());
     if(audioCtx) audioCtx.close();
+    AudioKeepAlive.setMode('auto');
     micBtn.textContent = 'Start';
     micBtn.classList.remove('listening');
     tunerStatus.textContent = 'Allow microphone access to get started';
@@ -1615,6 +1623,7 @@ async function getRawMicStream(){
     processorNode.onaudioprocess = null;
     silentGain.disconnect();
     micStream.getTracks().forEach(t=>t.stop());
+    AudioKeepAlive.setMode('playback'); // mic released: back to media-style playback
 
     const total = chunks.reduce((sum,c)=> sum + c.length, 0);
     if(total === 0){
@@ -1707,6 +1716,7 @@ async function getRawMicStream(){
   }
 
   function startLoopPlayback(){
+    AudioKeepAlive.setMode('playback');
     exitTrimState();
     // A new/changed loop always starts again at normal speed
     stretchToken++;
